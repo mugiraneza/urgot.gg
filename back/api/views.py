@@ -130,30 +130,64 @@ def _get_recent_riot_ids():
     return cache.get(RECENT_RIOT_IDS_CACHE_KEY, [])
 
 
+def _resolve_puuids_from_riot_name(riot_name):
+    """
+    Tous les PUUID connus pour un Riot ID.
+
+    Riot chiffre le PUUID par cle API : un meme compte importe avec plusieurs cles
+    apparait sous plusieurs PUUID. On les regroupe pour que l'historique soit complet.
+    """
+    normalized_riot_name = (riot_name or "").strip()
+    if not normalized_riot_name:
+        return []
+
+    puuids = list(
+        Participant.objects.filter(riot_name__iexact=normalized_riot_name)
+        .values_list("puuid", flat=True)
+        .distinct()
+    )
+    if puuids:
+        return puuids
+
+    return list(
+        RankSnapshot.objects.filter(riot_name__iexact=normalized_riot_name)
+        .values_list("puuid", flat=True)
+        .distinct()
+    )
+
+
 def _resolve_puuid_from_riot_name(riot_name):
+    """PUUID le plus recent pour un Riot ID."""
     normalized_riot_name = (riot_name or "").strip()
     if not normalized_riot_name:
         return None
-
-    latest_participant_puuid = (
+    return (
         Participant.objects.filter(riot_name__iexact=normalized_riot_name)
         .order_by("-match__game_creation")
         .values_list("puuid", flat=True)
         .first()
-    )
-    if latest_participant_puuid:
-        return latest_participant_puuid
-
-    latest_snapshot_puuid = (
+    ) or (
         RankSnapshot.objects.filter(riot_name__iexact=normalized_riot_name)
         .order_by("-match__game_creation", "-captured_at")
         .values_list("puuid", flat=True)
         .first()
     )
-    if latest_snapshot_puuid:
-        return latest_snapshot_puuid
 
-    return None
+
+def _player_puuid_filter(puuids):
+    puuids = sorted(set(puuids))
+    if len(puuids) == 1:
+        return {"puuid": puuids[0]}
+    return {"puuid__in": puuids}
+
+
+def _snapshot_filters(filters):
+    """Filtres joueur applicables a RankSnapshot."""
+    return {
+        key: value
+        for key, value in filters.items()
+        if key in {"puuid", "puuid__in", "riot_name__iexact"}
+    }
 
 
 def _get_player_filters(request):
@@ -163,17 +197,14 @@ def _get_player_filters(request):
     if not puuid and not riot_name:
         return None, Response({"error": "Veuillez fournir 'puuid' ou 'riot_name'."}, status=400)
 
-    filters = {}
-    if puuid:
-        filters["puuid"] = puuid
+    puuids = [puuid] if puuid else []
     if riot_name:
         _store_recent_riot_id(riot_name)
-        resolved_puuid = _resolve_puuid_from_riot_name(riot_name)
-        if resolved_puuid:
-            filters["puuid"] = resolved_puuid
-        elif not puuid:
-            filters["riot_name__iexact"] = riot_name
-    return filters, None
+        puuids.extend(_resolve_puuids_from_riot_name(riot_name))
+
+    if puuids:
+        return _player_puuid_filter(puuids), None
+    return {"riot_name__iexact": riot_name}, None
 
 
 def _get_match_list_filters(request):
@@ -336,11 +367,7 @@ def _build_rank_elo_score(tier, rank_division, league_points):
 
 
 def _build_player_rank_overview(request, filters, latest_ranked_participant):
-    snapshot_filters = {}
-    if filters.get("puuid"):
-        snapshot_filters["puuid"] = filters["puuid"]
-    if filters.get("riot_name__iexact"):
-        snapshot_filters["riot_name__iexact"] = filters["riot_name__iexact"]
+    snapshot_filters = _snapshot_filters(filters)
 
     latest_snapshots = {}
     for snapshot in (
@@ -746,7 +773,7 @@ def _dashboard_cache_key(request, filters):
         total=Count("id"),
         latest=Max("match__game_creation"),
     )
-    snapshot_filters = {key: value for key, value in filters.items() if key in {"puuid", "riot_name__iexact"}}
+    snapshot_filters = _snapshot_filters(filters)
     latest_snapshot_id = RankSnapshot.objects.filter(**snapshot_filters).aggregate(latest=Max("id"))["latest"]
     generation = cache.get(DATA_GENERATION_CACHE_KEY, 0)
     raw_key = "|".join(
@@ -893,7 +920,7 @@ def _build_global_overview_with_rank(request, filters):
         minutes, seconds = divmod(remainder, 60)
         return f"{days}d:{hours:02}h"
 
-    user_puuid = participants[0].puuid
+    user_puuids = {participant.puuid for participant in participants}
     match_ids = [participant.match_id for participant in participants]
     all_match_participants = list(
         Participant.objects.filter(match_id__in=match_ids).only("match_id", "team_id", "puuid")
@@ -904,7 +931,7 @@ def _build_global_overview_with_rank(request, filters):
 
     total_players_met = (
         Participant.objects.filter(match_id__in=match_ids)
-        .exclude(puuid=user_puuid)
+        .exclude(puuid__in=user_puuids)
         .values("puuid")
         .distinct()
         .count()
@@ -915,7 +942,7 @@ def _build_global_overview_with_rank(request, filters):
         allies = [
             ally.puuid
             for ally in by_match[participant.match_id]
-            if ally.team_id == participant.team_id and ally.puuid != participant.puuid
+            if ally.team_id == participant.team_id and ally.puuid not in user_puuids
         ]
         per_game_coop[participant.match.match_id].update(allies)
 
@@ -1038,12 +1065,7 @@ def _build_cs_evolution(filters):
 
 
 def _build_lp_evolution(filters, latest_resolved_rank=_UNSET):
-    snapshot_filters = {}
-    if filters.get("puuid"):
-        snapshot_filters["puuid"] = filters["puuid"]
-
-    if filters.get("riot_name__iexact"):
-        snapshot_filters["riot_name__iexact"] = filters["riot_name__iexact"]
+    snapshot_filters = _snapshot_filters(filters)
 
     snapshots = list(
         RankSnapshot.objects.filter(**snapshot_filters)

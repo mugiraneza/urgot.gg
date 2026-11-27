@@ -1,6 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from . import views
+from . import stats_views, views
 
 router = DefaultRouter()    
 # router.register(r'basic/matches', views.MatchViewSet)
@@ -15,6 +15,8 @@ urlpatterns = [
     path("front/dashboard/", views.FrontDashboardView.as_view(), name="front-dashboard"),
     path("front/matches/", views.FrontMatchesView.as_view(), name="front-matches"),
     path("front/matches/<str:match_id>/", views.FrontMatchDetailView.as_view(), name="front-match-detail"),
+    path("front/profile/", stats_views.FrontPlayerProfileView.as_view(), name="front-profile"),
+    path("front/champion/<str:champion>/", stats_views.FrontChampionAnalysisView.as_view(), name="front-champion"),
     path("front/recent-riot-ids/", views.RecentRiotIdsView.as_view(), name="front-recent-riot-ids"),
     path('import/import-champs-items/', views.TriggerChampionItemImportViewSet.as_view(), name='import-champs-items'),  # note le `/` à la fin
     path('import/import-matches/', views.TriggerMatchImportViewSet.as_view(), name='import-matches'),  # note le `/` à la fin
